@@ -1,7 +1,9 @@
 
 import streamlit as st
+from pathlib import Path
+from io import BytesIO
 
-from document_loader import load_pdf
+from document_loader import load_uploaded_pdf
 from text_chunker import create_chunks
 from retriever import build_retriever, search_chunks
 from llm import generate_answer
@@ -16,7 +18,7 @@ st.set_page_config(
 )
 
 
-# ---------------- DARK THEME CSS ----------------
+# ---------------- DARK THEME ----------------
 
 st.markdown("""
 <style>
@@ -46,11 +48,6 @@ h1, h2, h3, p, label {
     margin-bottom: 12px;
 }
 
-[data-testid="stChatInput"] {
-    border: 1px solid #52617a;
-    border-radius: 14px;
-}
-
 [data-testid="stSidebar"] {
     background-color: #0b1220;
 }
@@ -61,31 +58,39 @@ h1, h2, h3, p, label {
     border-radius: 10px;
     border: 1px solid #52617a;
 }
-
-.stButton button:hover {
-    background-color: #365987;
-    color: white;
-}
 </style>
 """, unsafe_allow_html=True)
 
 
-# ---------------- LOAD PDF AND RETRIEVER ----------------
+# ---------------- BUILD DOCUMENT INDEX ----------------
 
 @st.cache_resource
-def initialize_chatbot():
+def initialize_chatbot(document_data):
 
-    text = load_pdf("documents/notes.pdf")
+    all_chunks = []
+    chunk_sources = []
 
-    chunks = create_chunks(text)
+    for filename, pdf_bytes in document_data:
 
-    bm25, tokenized_chunks = build_retriever(chunks)
+        pdf_file = BytesIO(pdf_bytes)
 
-    return chunks, bm25
+        text = load_uploaded_pdf(pdf_file)
 
+        if not text.strip():
+            continue
 
-with st.spinner("Initializing your AI assistant..."):
-    chunks, bm25 = initialize_chatbot()
+        chunks = create_chunks(text)
+
+        all_chunks.extend(chunks)
+
+        chunk_sources.extend([filename] * len(chunks))
+
+    if not all_chunks:
+        raise ValueError("No readable text found in the uploaded PDFs.")
+
+    bm25, tokenized_chunks = build_retriever(all_chunks)
+
+    return all_chunks, chunk_sources, bm25
 
 
 # ---------------- SIDEBAR ----------------
@@ -96,20 +101,27 @@ with st.sidebar:
 
     st.markdown("---")
 
+    st.subheader("📁 Upload Documents")
+
+    uploaded_files = st.file_uploader(
+        "Choose PDF files",
+        type=["pdf"],
+        accept_multiple_files=True
+    )
+
+    st.caption("You can upload multiple PDF documents.")
+
+    st.markdown("---")
+
     st.subheader("About")
 
     st.write(
         "An AI assistant that answers questions "
-        "from your uploaded PDF documents."
+        "from your PDF documents."
     )
 
-    st.markdown("---")
-
     st.write("🧠 AI Model: Gemini")
-
     st.write("🔎 Retrieval: BM25")
-
-    st.write(f"📄 Total Chunks: {len(chunks)}")
 
     st.markdown("---")
 
@@ -118,37 +130,76 @@ with st.sidebar:
         st.rerun()
 
 
-# ---------------- MAIN CHAT INTERFACE ----------------
+# ---------------- COLLECT PDF DOCUMENTS ----------------
+
+default_pdf = Path("documents/notes.pdf")
+
+if not default_pdf.exists():
+    st.error("Default PDF documents/notes.pdf was not found.")
+    st.stop()
+
+document_data = [
+    ("notes.pdf", default_pdf.read_bytes())
+]
+
+if uploaded_files:
+
+    for uploaded_file in uploaded_files:
+
+        document_data.append(
+            (uploaded_file.name, uploaded_file.getvalue())
+        )
+
+
+# ---------------- INITIALIZE CHATBOT ----------------
+
+try:
+
+    with st.spinner("Processing your PDF documents..."):
+
+        chunks, chunk_sources, bm25 = initialize_chatbot(
+            tuple(document_data)
+        )
+
+except Exception as e:
+
+    st.error(f"Document processing failed: {e}")
+    st.stop()
+
+
+# ---------------- MAIN INTERFACE ----------------
 
 st.title("✨ Neural RAG AI")
 
-st.caption("Your intelligent PDF-powered assistant")
+st.caption("Your intelligent multi-document AI assistant")
 
 st.markdown("---")
 
+st.success(
+    f"Knowledge base ready! {len(document_data)} PDF(s) "
+    f"and {len(chunks)} text chunks loaded."
+)
 
-# Initialize chat history
+
+# ---------------- CHAT HISTORY ----------------
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
 
-# Display previous messages
-
 for message in st.session_state.messages:
 
     with st.chat_message(message["role"]):
+
         st.markdown(message["content"])
 
 
-# ---------------- USER INPUT ----------------
+# ---------------- USER QUESTION ----------------
 
-question = st.chat_input("Ask something about your PDF...")
+question = st.chat_input("Ask something about your PDFs...")
 
 
 if question:
-
-    # Display user message
 
     st.session_state.messages.append({
         "role": "user",
@@ -159,11 +210,9 @@ if question:
         st.markdown(question)
 
 
-    # Retrieve relevant information and generate answer
-
     with st.chat_message("assistant"):
 
-        with st.spinner("Searching your document and generating answer..."):
+        with st.spinner("Searching documents and generating answer..."):
 
             try:
 
@@ -176,17 +225,45 @@ if question:
 
                 if not results:
 
-                    answer = "I couldn't find relevant information in your PDF."
+                    answer = (
+                        "I couldn't find relevant information "
+                        "in your uploaded documents."
+                    )
+
+                    sources = []
 
                 else:
 
-                    context = "\n\n".join(
-                        result["chunk"] for result in results
-                    )
+                    context_parts = []
+                    sources = []
+
+                    for result in results:
+
+                        chunk_index = result["chunk_number"] - 1
+
+                        filename = chunk_sources[chunk_index]
+
+                        context_parts.append(
+                            f"Source document: {filename}\n"
+                            f"{result['chunk']}"
+                        )
+
+                        sources.append(filename)
+
+                    context = "\n\n".join(context_parts)
 
                     answer = generate_answer(question, context)
 
                 st.markdown(answer)
+
+                if sources:
+
+                    unique_sources = list(dict.fromkeys(sources))
+
+                    with st.expander("📚 View source documents"):
+
+                        for source in unique_sources:
+                            st.write(f"📄 {source}")
 
                 st.session_state.messages.append({
                     "role": "assistant",
