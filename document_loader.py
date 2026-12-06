@@ -1,23 +1,30 @@
 
 from pypdf import PdfReader
 
-def load_pdf(file_path):
 
+def load_pdf(file_path):
     reader = PdfReader(file_path)
 
-    extracted_text = ""
+    text = ""
 
-    for page_number, page in enumerate(reader.pages):
+    for page in reader.pages:
+        page_text = page.extract_text()
 
-        page_text = page.extract_text() or ""
+        if page_text:
+            text += page_text + "\n"
 
-        extracted_text += page_text + "\n"
-
-    return extracted_text
+    return text
 
 
-if __name__ == "__main__":
+def load_uploaded_pdf(uploaded_file):
+    reader = PdfReader(uploaded_file)
 
-    text = load_pdf("documents/notes.pdf")
+    text = ""
 
-    print(text)
+    for page in reader.pages:
+        page_text = page.extract_text()
+
+        if page_text:
+            text += page_text + "\n"
+
+    return text
